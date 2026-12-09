@@ -1,0 +1,66 @@
+# default-scheme —— connectops-codex 安装后的声明形态示例（#406 requires 口径）。
+# 展示：cli 依赖（含安装命令）、auth 依赖（secretRef 指向 secretstore 回存目标）、
+# gotty cli 依赖同型、以及 codex ops 对本 connectOps 的运行授权面依赖。
+apiVersion: core/v1
+kind: WorkService
+metadata:
+  name: codex
+  scope: global
+  labels: {category: developer}
+spec:
+  connector:
+    types: [agent-cli, codegen]
+    mode: both
+    impl: {kind: source, ref: ref/connectops-codex-repo}
+    download: "github://friddle-self-recursive-agent/connectops-codex"
+    scheme:
+      ops: [codex-exec, codex-prompt, codex-auth-status, codex-auth-login]
+      params: {prompt, model, cwd, timeout, sandbox}
+    usage: "codex 运行面 + AuthOps 终端授权编排（gotty 子页）+ auth.json 反向回存 secretstore"
+  requires:
+    # ① 依赖树（安装器按树一次性安装，回执逐项列出——#406 install-cli 树形展开）：
+    #    codex（cli, must）
+    #    ├── gotty（cli, optional——codex 的传递依赖：终端授权子页用）
+    #    │     └── tmux（cli, optional——gotty 会话宿主）
+    #    auth: codex-auth（secretRef, must——SSO：一次授权全部 codex 系 ops 共享）
+    #    connectOps: connectops-codex（must——codex 运行的授权面）
+    - type: cli
+      name: codex
+      install: "npm install -g @openai/codex"
+      scope: host
+      level: must
+      dependsOn:                      # 依赖树成文：codex → gotty → tmux
+        - type: cli
+          name: gotty
+          install: "auto（sorenisanerd/gotty linux amd64 release，由 connectops-codex 拉取）"
+          scope: host
+          level: optional
+          dependsOn:
+            - type: cli
+              name: tmux
+              install: "apt-get install -y tmux（或 brew install tmux）"
+              scope: host
+              level: optional
+    # ② auth 依赖：secretRef = watcher 回存目标；SSO 语义——授权一次，所有依赖本
+    #    connectOps 的 codex 系 ops（codex-exec / codex-prompt / …）探活通过即共享同一凭据面
+    - type: auth
+      name: codex-auth
+      secretRef: "secret:codex/auth"
+      level: must
+    # ③ 依赖本 connectOps：connectops-codex 提供 codex 运行的授权面
+    - type: connectOps
+      name: github.com/friddle-self-recursive-agent/connectops-codex
+      op: codex-auth-login
+      level: must
+  # auth_hook —— 未授权自动弹出授权操作（用户裁决 2026-12-09）：
+  # 检测到 secretRef 探活失败时，不只在干预词形里给 URL，而是自动拉起 tmux+gotty，
+  # 把终端子页 URL 作为 auth_hook 的 payload 推给页面/对话面（前端据此弹终端弹窗）。
+  authHook:
+    trigger: "secretRef 探活失败（secret:codex/auth 缺席/失效）"
+    action: terminal-auth              # 自动拉起 tmux(codex-auth) + gotty
+    payload: gottyUrl                  # 终端子页 URL → 页面弹终端弹窗
+    sso: true                          # 授权一次，全部依赖本 connectOps 的 ops 共享凭据面
+  # watcher（回存）环境变量口径：
+  #   CODEX_AUTH_SECRET_NAME=codex:auth
+  #   CORED_SECRETS_URL=http://<cored>/v1/secrets
+  #   CORED_TOKEN=<bearer，引用式零明文>

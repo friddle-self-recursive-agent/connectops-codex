@@ -1,0 +1,94 @@
+# WorkService codex —— Codex CLI 六面体管理描述（定义与实现代码同仓：connectops-codex）
+apiVersion: core/v1
+kind: WorkService
+metadata:
+  name: codex
+  scope: global
+  labels: {category: developer}
+spec:
+  connector:
+    types: [agent-cli, codegen]
+    mode: both                      # cli=本机 codex CLI（core_agent 默认）；http=经 gotty/远端编排
+    impl: {kind: source, ref: ref/connectops-codex-repo}
+    download: "github://friddle-self-recursive-agent/connectops-codex"
+    scheme: {ops: [codex-exec, codex-prompt, codex-auth-status, codex-auth-login], params: {prompt, model, cwd, timeout, sandbox}}
+    usage: "codex exec/prompt 的运行面；授权缺口经 AuthOps 编排（input-auth-terminal → gotty 终端授权）闭环"
+    llmPrompt: "你可用 codex 工具执行代码生成任务。首次调用若未授权，会收到 input-auth-terminal 干预——按 gottyUrl 弹终端子页由用户人工完成 codex login。"
+    nameResolution: "裸名=本机 codex CLI | 带前缀=远端编排实例"
+  observation:
+    metrics:
+      - {name: auth_missing, query: "codex-auth-status | eq missing", thresholds: [{op: eq, limit: 1}]}
+    logs: {ref: ref/codex-audit-log}
+  data:
+    entities:
+      - {name: codex-session, store: ref/local-tmux, access: via-connector}
+      - {name: codex-auth-secret, store: secret:codex/auth, access: via-connector}
+  flows:
+    - {name: codex-auth-flow, stages: [detect, intervene, terminal-login, watch-sync]}
+    - {name: codex-exec-flow, stages: [auth-check, run, collect]}
+  runtime:
+    probes: [{exec: "codex --version", period: 5m}]
+  requires:                        # #406 口径：安装器逐项问，缺啥补啥
+    - {type: cli, name: codex, install: "npm install -g @openai/codex", scope: host}
+    - {type: cli, name: gotty, install: "auto（connectops-codex 自带：sorenisanerd/gotty linux amd64 release 单二进制）", scope: host, level: optional}
+    - {type: auth, name: codex-auth, secretRef: "secret:codex/auth"}
+  tools:
+    - {op: codex-exec, params: {prompt, model, cwd, timeout}, idempotent: false, rollback: {policy: never, type: irreversible, description: "代码生成副作用由 trustGate/审批闸门约束"}}
+    - {op: codex-prompt, params: {prompt, model}, idempotent: true, rollback: {policy: never, type: code, description: "只读问答"}}
+    - {op: codex-auth-status, params: {}, idempotent: true, rollback: {policy: never, type: code, description: "只读授权探活"}}
+    - {op: codex-auth-login, params: {}, idempotent: false, rollback: {policy: never, type: code, description: "产出 input-auth-terminal 干预；登录由用户人工在终端完成"}}
+status:
+  conditions: [Reachable]
+---
+# ConnectorOps connectops-codex —— codex 工具挂载（core_agent 侧默认 cli 通道）
+apiVersion: core/v1
+kind: ConnectorOps
+metadata:
+  name: connectops-codex
+  scope: global
+spec:
+  workservice: codex
+  workflow: core-system-developer-loop
+  mode: cli
+  trustLevel: external             # codex=外部代码生成副作用——workflow 级 trustGate 先判内容再放行
+  faces: [ConnectOps, AuthOps]     # 双 face：运行面 + 授权编排面
+  ops: [codex-exec, codex-prompt, codex-auth-status, codex-auth-login]
+  requires:                        # #406 口径 + 依赖树（codex → gotty → tmux）
+    - {type: cli, name: codex, install: "npm install -g @openai/codex", scope: host, dependsOn: [{type: cli, name: gotty, install: "auto（sorenisanerd/gotty）", level: optional, dependsOn: [{type: cli, name: tmux, install: "apt-get install -y tmux", level: optional}]}]}
+    - {type: auth, name: codex-auth, secretRef: "secret:codex/auth"}
+    - {type: connectOps, name: github.com/friddle-self-recursive-agent/connectops-codex, op: codex-auth-login}
+  authHook:                        # 未授权自动弹出授权操作：探活失败 → 自动拉 tmux+gotty → payload=gottyUrl
+    trigger: "secretRef 探活失败（secret:codex/auth 缺席/失效）"
+    action: terminal-auth
+    payload: gottyUrl
+    sso: true                      # 授权一次，全部依赖本 connectOps 的 ops 共享凭据面
+  config:
+    authFile: ~/.codex/auth.json
+    gottyPort: 8765
+    tmuxSession: codex-auth
+    secretName: codex:auth
+    watcher:
+      pollSeconds: 2
+      coredSecretsUrl: "CORED_SECRETS_URL"     # env 引用式，零明文
+      coredToken: "CORED_TOKEN"                # env 引用式，零明文
+---
+# ConnectorOps connectops-codex —— 部署侧 http 通道实例（同一 op 语义，watcher 常驻同口径）
+apiVersion: core/v1
+kind: ConnectorOps
+metadata:
+  name: connectops-codex-http
+  scope: global
+spec:
+  workservice: codex
+  workflow: agent-release
+  mode: http
+  trustLevel: external
+  faces: [ConnectOps, AuthOps]
+  ops: [codex-exec, codex-prompt, codex-auth-status, codex-auth-login]
+  requires:
+    - {type: connectOps, name: github.com/friddle-self-recursive-agent/connectops-codex, op: codex-auth-login}
+  config:
+    authFile: ~/.codex/auth.json
+    gottyPort: 8765
+    tmuxSession: codex-auth
+    secretName: codex:auth
