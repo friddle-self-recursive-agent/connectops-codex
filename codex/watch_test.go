@@ -133,7 +133,7 @@ func TestAuthStatus(t *testing.T) {
 // TestAuthorizeIntervention 未授权 → input-auth-terminal 结构化干预（含 gotty URL、tmux 动作）。
 func TestAuthorizeIntervention(t *testing.T) {
 	c := New(Config{AuthFile: filepath.Join(t.TempDir(), ".codex", "auth.json"),
-		GottyBin: "true", GottyPort: 8765})
+		CodexBin: "true", GottyBin: "true", GottyPort: 8765})
 	w, err := c.AuthOps().Authorize()
 	if err != nil {
 		t.Fatal(err)
