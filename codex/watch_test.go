@@ -114,19 +114,33 @@ func TestWatcherSilentOnMissing(t *testing.T) {
 
 // TestAuthStatus 授权态探活。
 func TestAuthStatus(t *testing.T) {
-	home := t.TempDir()
-	p := filepath.Join(home, ".codex", "auth.json")
-	if AuthStatus(p) != "missing" {
-		t.Fatal("absent file should be missing")
+	path := filepath.Join(t.TempDir(), "auth.json")
+	if got := AuthStatus(path); got != "missing" {
+		t.Fatalf("missing file status = %q", got)
 	}
-	os.MkdirAll(filepath.Dir(p), 0o700)
-	os.WriteFile(p, []byte("not json"), 0o600)
-	if AuthStatus(p) != "invalid" {
-		t.Fatal("bad json should be invalid")
+	for _, test := range []struct{ name, content, want string }{
+		{"malformed", "not json", "invalid"},
+		{"oauth", `{"tokens":{"access_token":"fixture"},"OPENAI_API_KEY":null}`, "present"},
+		{"api-key", `{"auth_mode":"apikey","OPENAI_API_KEY":"fixture-key","tokens":null}`, "present"},
+		{"empty", `{"OPENAI_API_KEY":"","tokens":null}`, "invalid"},
+		{"legacy", `{"OPENAI_API_KEY":{"configured":true}}`, "present"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if err := os.WriteFile(path, []byte(test.content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if got := AuthStatus(path); got != test.want {
+				t.Fatalf("status = %q, want %q", got, test.want)
+			}
+		})
 	}
-	os.WriteFile(p, []byte(`{"tokens":{"access_token":"x"}}`), 0o600)
-	if AuthStatus(p) != "present" {
-		t.Fatal("tokens shape should be present")
+}
+
+func TestDefaultAuthFileUsesCodexHome(t *testing.T) {
+	profile := t.TempDir()
+	t.Setenv("CODEX_HOME", profile)
+	if got := DefaultAuthFile(); got != filepath.Join(profile, "auth.json") {
+		t.Fatalf("auth path = %q, want profile auth.json", got)
 	}
 }
 

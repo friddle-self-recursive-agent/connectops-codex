@@ -19,8 +19,11 @@ import (
 	"strings"
 )
 
-// DefaultAuthFile ~/.codex/auth.json 规范路径。
+// DefaultAuthFile follows the Codex profile selected by CODEX_HOME.
 func DefaultAuthFile() string {
+	if dir := strings.TrimSpace(os.Getenv("CODEX_HOME")); dir != "" {
+		return filepath.Join(dir, "auth.json")
+	}
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, ".codex", "auth.json")
 }
@@ -28,7 +31,7 @@ func DefaultAuthFile() string {
 // authFileShape auth.json 最小词形探活（只判结构，不解密任何 token 内容）。
 type authFileShape struct {
 	Tokens *json.RawMessage `json:"tokens"`
-	OpenAI map[string]any   `json:"OPENAI_API_KEY"`
+	OpenAI json.RawMessage  `json:"OPENAI_API_KEY"`
 }
 
 // AuthStatus 授权态探活：present（文件在且可解析）/ missing（缺席）/ invalid（解析失败或空壳）。
@@ -41,10 +44,19 @@ func AuthStatus(path string) string {
 	if err := json.Unmarshal(b, &shape); err != nil {
 		return "invalid"
 	}
-	if shape.Tokens == nil && len(shape.OpenAI) == 0 {
-		return "invalid"
+	if shape.Tokens != nil {
+		return "present"
 	}
-	return "present"
+	var apiKey string
+	if json.Unmarshal(shape.OpenAI, &apiKey) == nil && strings.TrimSpace(apiKey) != "" {
+		return "present"
+	}
+	// Older local integrations wrote an object here. Keep recognizing that shape.
+	var legacyKey map[string]json.RawMessage
+	if json.Unmarshal(shape.OpenAI, &legacyKey) == nil && len(legacyKey) > 0 {
+		return "present"
+	}
+	return "invalid"
 }
 
 // InstallCLIWordform #406 install-cli 干预词形：缺 codex CLI 时的安装命令。
@@ -67,11 +79,11 @@ func randomToken() string {
 
 // Intervention 结构化干预（调用面按 input 词形弹子页/执行动作）。
 type Intervention struct {
-	Input    string         `json:"input"`              // input-auth-terminal | install-cli
-	Reason   string         `json:"reason"`
-	Actions  []InterAction  `json:"actions,omitempty"`
-	GottyURL string         `json:"gottyUrl,omitempty"` // 页面弹终端子页用
-	Detected string         `json:"detected"`           // missing | invalid
+	Input    string        `json:"input"` // input-auth-terminal | install-cli
+	Reason   string        `json:"reason"`
+	Actions  []InterAction `json:"actions,omitempty"`
+	GottyURL string        `json:"gottyUrl,omitempty"` // 页面弹终端子页用
+	Detected string        `json:"detected"`           // missing | invalid
 }
 
 // InterAction 单个动作词形（tmux 拉起 / cli 安装引导）。
