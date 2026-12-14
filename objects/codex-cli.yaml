@@ -1,0 +1,14 @@
+apiVersion: core/v1
+kind: ConnectorOps
+metadata:
+  name: connectops-codex
+  scope: global
+spec:
+  workservice: codex
+  mode: cli
+  trustLevel: external
+  faces: [ConnectOps, AuthOps]
+  ops: [codex-exec, codex-prompt, codex-auth-status, codex-auth-login]
+  config:
+    binary: codex-ops
+    chrootImage: connectops-codex-runtime:0.177.1

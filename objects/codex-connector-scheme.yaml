@@ -1,0 +1,12 @@
+apiVersion: core/v1
+kind: ConnectorScheme
+metadata:
+  name: connectops-codex
+  scope: global
+channel: interface
+interface:
+  ops:
+    - {op: codex-exec, in: {prompt: string, model: string}, out: {sessionId: string, status: string}}
+    - {op: codex-prompt, in: {prompt: string, model: string}, out: {sessionId: string, status: string}}
+    - {op: codex-auth-status, out: {status: string}}
+    - {op: codex-auth-login, out: {input: string}}

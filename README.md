@@ -81,6 +81,10 @@ go build ./cmd/codex-ops ./cmd/codex-auth-watch
 
 ## secret 口径
 
+通过 `connector-install` 安装 `service.yaml` 中的 CLI 和对象声明。先构建 `Dockerfile` 中固定版本的 Codex chroot 镜像，再由 ConnectorOps 的 `config.chrootImage` 指定镜像。执行节点的 Agent 引用模型 Provider，并可通过 `spec.proxyProvider` 引用全局 `type: proxy` Provider。
+
+运行时把 Provider 解析出的授权文件随标准 CLI 信封的私有 `runtime` 字段传入进程。Connector 在每次会话中使用非 root 用户和只读容器根文件系统，以文件方式恢复 Codex、Git 和 Kubernetes 授权。问答操作的工作目录以只读方式挂载。代理出口通过会话专有 Unix socket 接入。Docker 执行宿主提供镜像和容器隔离。
+
 授权文件与 token 一律引用式取值（env / secretstore），声明面零明文；watcher 回存 value 只在内存/请求体中出现，单测在 hash 层断言、不回显。
 
 ## 已知限制

@@ -1,0 +1,12 @@
+apiVersion: core/v1
+kind: Service
+metadata:
+  name: connectops-codex
+spec:
+  repo: github.com/friddle-self-recursive-agent/connectops-codex
+  build:
+    package: ./cmd/codex-ops
+    binary: codex-ops
+  objects:
+    - objects/codex-cli.yaml
+    - objects/codex-connector-scheme.yaml

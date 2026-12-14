@@ -1,15 +1,57 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/friddle-self-recursive-agent/connectops-codex/codex"
 )
+
+type opsEnvelope struct {
+	Op      string          `json:"op"`
+	Payload json.RawMessage `json:"payload"`
+	Runtime json.RawMessage `json:"runtime,omitempty"`
+}
+
+type opsResult struct {
+	OK     bool   `json:"ok"`
+	Result any    `json:"result,omitempty"`
+	Error  string `json:"error,omitempty"`
+}
+
+func invoke(ctx context.Context, op string, input io.Reader) (any, error) {
+	const maxInput = 1 << 20
+	raw, err := io.ReadAll(io.LimitReader(input, maxInput+1))
+	var envelope opsEnvelope
+	if err != nil || len(raw) > maxInput || json.Unmarshal(raw, &envelope) != nil || envelope.Op != op {
+		return nil, errors.New("invalid ConnectOps request")
+	}
+	switch op {
+	case "codex-auth-status":
+		return map[string]string{"status": codex.AuthStatus(codex.DefaultAuthFile())}, nil
+	case "codex-auth-login":
+		return codex.New(codex.Config{}).AuthOps().Authorize()
+	case "codex-exec", "codex-prompt":
+		var req codex.SessionRequest
+		if err := json.Unmarshal(envelope.Payload, &req); err != nil {
+			return nil, errors.New("invalid Codex session input")
+		}
+		var runtime codex.SessionRuntime
+		if json.Unmarshal(envelope.Runtime, &runtime) != nil {
+			return nil, errors.New("Codex session requires ConnectorOps runtime configuration")
+		}
+		return runtime.Run(ctx, req, op == "codex-prompt")
+	default:
+		return nil, errors.New("unknown Codex ConnectOps operation")
+	}
+}
 
 func run(args []string, out, stderr io.Writer) error {
 	const usage = "用法: codex-ops <auth-status|auth-login> [--auth-file PATH]"
@@ -43,6 +85,19 @@ func run(args []string, out, stderr io.Writer) error {
 }
 
 func main() {
+	if len(os.Args) == 4 && os.Args[2] == "--payload-file" && os.Args[3] == "-" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		result, err := invoke(ctx, os.Args[1], os.Stdin)
+		response := opsResult{OK: err == nil, Result: result}
+		if err != nil {
+			response.Error = err.Error()
+		}
+		if err := json.NewEncoder(os.Stdout).Encode(response); err != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	err := run(os.Args[1:], os.Stdout, os.Stderr)
 	if err != nil && !errors.Is(err, flag.ErrHelp) {
 		fmt.Fprintln(os.Stderr, err)
