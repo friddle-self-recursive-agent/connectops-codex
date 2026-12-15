@@ -44,10 +44,11 @@ func TestSessionReceiptRequiresThreadAndCompletedTurn(t *testing.T) {
 {"type":"item.completed","item":{"type":"agent_message","text":"done\n[decision:verified]"}}
 {"type":"turn.completed"}`
 	result, err := readSession(strings.NewReader(events))
-	if err != nil || result.SessionID != "fixture-thread" || result.Decision != "verified" || result.Status != "completed" || result.SuccessfulCommands != 1 {
+	if err != nil || result.SessionID != "fixture-thread" || result.Decision != "verified" || result.Status != "completed" || result.SuccessfulCommands != 1 || len(result.Steps) != 3 ||
+		result.Steps[1].ExitCode == nil || *result.Steps[1].ExitCode != 1 {
 		t.Fatalf("invalid receipt: %+v, %v", result, err)
 	}
-	if _, err := readSession(strings.NewReader(`{"type":"thread.started","thread_id":"fixture-thread"}`)); err == nil {
+	if failed, err := readSession(strings.NewReader(`{"type":"thread.started","thread_id":"fixture-thread"}`)); err == nil || failed.SessionID != "fixture-thread" {
 		t.Fatal("incomplete turn produced a success receipt")
 	}
 }

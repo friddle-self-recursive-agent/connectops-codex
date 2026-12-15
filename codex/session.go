@@ -23,11 +23,18 @@ type SessionRequest struct {
 }
 
 type SessionResult struct {
-	SessionID          string `json:"sessionId"`
-	Status             string `json:"status"`
-	Summary            string `json:"summary,omitempty"`
-	Decision           string `json:"decision,omitempty"`
-	SuccessfulCommands int    `json:"successfulCommands"`
+	SessionID          string        `json:"sessionId"`
+	Status             string        `json:"status"`
+	Summary            string        `json:"summary,omitempty"`
+	Decision           string        `json:"decision,omitempty"`
+	SuccessfulCommands int           `json:"successfulCommands"`
+	Steps              []SessionStep `json:"steps,omitempty"`
+	StepsOmitted       int           `json:"stepsOmitted,omitempty"`
+}
+
+type SessionStep struct {
+	Type     string `json:"type"`
+	ExitCode *int   `json:"exitCode,omitempty"`
 }
 
 type SessionRuntime struct {
@@ -166,6 +173,15 @@ func (runtime SessionRuntime) Run(ctx context.Context, req SessionRequest, reado
 		}
 	}
 	if err := cmd.Wait(); err != nil {
+		if result.SessionID != "" {
+			result.Status = "failed"
+			if readErr != nil {
+				result.Summary = readErr.Error()
+			} else {
+				result.Summary = "Codex chroot exited with an error"
+			}
+			return result, nil
+		}
 		if ctx.Err() != nil {
 			return SessionResult{}, ctx.Err()
 		}
@@ -173,6 +189,11 @@ func (runtime SessionRuntime) Run(ctx context.Context, req SessionRequest, reado
 			return SessionResult{}, fmt.Errorf("Codex chroot 执行失败: %w", readErr)
 		}
 		return SessionResult{}, fmt.Errorf("Codex chroot 执行失败: %w", err)
+	}
+	if readErr != nil && result.SessionID != "" {
+		result.Status = "failed"
+		result.Summary = readErr.Error()
+		return result, nil
 	}
 	return result, readErr
 }
@@ -228,6 +249,15 @@ func readSession(out io.Reader) (SessionResult, error) {
 		case "turn.completed":
 			result.Status = "completed"
 		case "item.completed":
+			switch event.Item.Type {
+			case "command_execution", "agent_message", "file_change", "mcp_tool_call", "web_search", "error":
+				// Keep the execution timeline without tool arguments, stdout or reasoning.
+				if len(result.Steps) < 64 {
+					result.Steps = append(result.Steps, SessionStep{Type: event.Item.Type, ExitCode: event.Item.ExitCode})
+				} else {
+					result.StepsOmitted++
+				}
+			}
 			if event.Item.Type == "agent_message" {
 				summary := []rune(event.Item.Text)
 				result.Summary = string(summary[:min(1024, len(summary))])
@@ -250,9 +280,9 @@ func readSession(out io.Reader) (SessionResult, error) {
 	}
 	if result.SessionID == "" || result.Status != "completed" {
 		if failure != "" {
-			return SessionResult{}, errors.New(failure)
+			return result, errors.New(failure)
 		}
-		return SessionResult{}, errors.New("Codex did not return a completed session")
+		return result, errors.New("Codex did not return a completed session")
 	}
 	return result, nil
 }
