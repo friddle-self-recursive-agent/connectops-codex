@@ -108,3 +108,9 @@ scripts/selfcheck.sh        轻量自检（vet + test + digest）
 ## License
 
 Apache-2.0
+
+### 工作流 Agent 的配置与上下文
+
+`ConnectorOps/global/connectops-codex` 声明执行通道与组件配置，`ConnectorScheme/global/connectops-codex` 声明调用协议。Agent 的 `spec.defaultProvider` 选择 Provider，模型优先使用 Workflow 节点的 `model`，再使用 Provider 的 `spec.config.defaultModel`。
+
+工作流根据节点的 `contextPassing.fields` 组装调用上下文。运行详情保留送给 Codex 的 prompt、上下文、已选 Provider、模型与会话回执。连接器鉴权文件和工具凭据由运行时解析。

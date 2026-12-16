@@ -47,6 +47,7 @@ metadata:
   name: connectops-codex
   scope: global
 spec:
+  designRef: connectops-codex/README.md
   workservice: codex
   workflow: core-system-developer-loop
   mode: cli
