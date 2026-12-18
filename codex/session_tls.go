@@ -56,6 +56,9 @@ func writeProxyTLS(dir string) error {
 		return err
 	}
 	bundle, err := os.ReadFile("/etc/ssl/certs/ca-certificates.crt")
+	if os.IsNotExist(err) {
+		bundle, err = os.ReadFile("/etc/ssl/cert.pem")
+	}
 	if err != nil {
 		return err
 	}

@@ -44,6 +44,9 @@ type SessionRuntime struct {
 	Proxy           string          `json:"proxy,omitempty"`
 	// Docker is a trusted installation-time command and defaults to docker.
 	Docker string `json:"-"`
+	// A local operator may attach an isolated, credential-free source export.
+	// JSON from a caller must never select a host mount.
+	ExportDir string `json:"-"`
 }
 
 type ToolFiles struct {
@@ -128,6 +131,20 @@ func (runtime SessionRuntime) Run(ctx context.Context, req SessionRequest, reado
 	}
 	if err := os.WriteFile(filepath.Join(authDir, "config.toml"), []byte(settings), 0o600); err != nil {
 		return SessionResult{}, err
+	}
+	if runtime.ExportDir != "" {
+		resolved, err := filepath.EvalSymlinks(runtime.ExportDir)
+		if err != nil || !filepath.IsAbs(resolved) || resolved == "/" || strings.ContainsAny(resolved, ",\n\r") || readonly {
+			return SessionResult{}, errors.New("invalid source export")
+		}
+		info, err := os.Stat(resolved)
+		if err != nil || !info.IsDir() {
+			return SessionResult{}, errors.New("source export is not a directory")
+		}
+		if _, err := os.Lstat(filepath.Join(resolved, ".git")); !os.IsNotExist(err) {
+			return SessionResult{}, errors.New("use a clean export without git credentials")
+		}
+		workspace = resolved
 	}
 	workspaceMount := "type=bind,source=" + workspace + ",target=/workspace"
 	if readonly {

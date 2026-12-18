@@ -47,6 +47,9 @@ func invoke(ctx context.Context, op string, input io.Reader) (any, error) {
 		if json.Unmarshal(envelope.Runtime, &runtime) != nil {
 			return nil, errors.New("Codex session requires ConnectorOps runtime configuration")
 		}
+		if op == "codex-exec" {
+			runtime.ExportDir = os.Getenv("CODEX_SOURCE_EXPORT")
+		}
 		return runtime.Run(ctx, req, op == "codex-prompt")
 	default:
 		return nil, errors.New("unknown Codex ConnectOps operation")
