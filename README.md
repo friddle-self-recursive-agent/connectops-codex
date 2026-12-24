@@ -63,6 +63,12 @@ CORED_SECRETS_URL=http://<cored-host>:<port>/v1/secrets
 CORED_TOKEN=<bearer>          # 引用式取值，零明文入库
 ```
 
+## 远程会话和报告
+
+`codex-exec` 和 `codex-prompt` 默认只向标准输出写一份 JSON 回执。调用方在输入信封顶层传入 `sessionEvents: true` 时，连接器收到 `thread.started` 即发送一条以 RS 字节开头、以换行结束的 `{"sessionId":"…"}`。只接受同一会话，最终状态以回执为准。`runtime.sessionTimeout` 使用 Go 时长格式，缺省为 15 分钟。
+
+`payload.includeMessages: true` 会返回最近八条助手消息，每条最多 16000 个字符。`messagesOmitted` 记录截断或移除的次数。成功时 `report` 保存最后一条助手消息，`summary` 仍限制为 1024 个字符。工具参数、命令输出与推理事件不进入消息列表。失败时保留已建立的会话标识，清除成功判定与报告。
+
 ## 快速自检
 
 ```bash

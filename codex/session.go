@@ -18,14 +18,18 @@ import (
 
 // SessionRequest contains task input. Deployment configuration supplies the image and authentication.
 type SessionRequest struct {
-	Prompt string `json:"prompt"`
-	Model  string `json:"model,omitempty"`
+	Prompt          string `json:"prompt"`
+	Model           string `json:"model,omitempty"`
+	IncludeMessages bool   `json:"includeMessages,omitempty"`
 }
 
 type SessionResult struct {
 	SessionID          string        `json:"sessionId"`
 	Status             string        `json:"status"`
 	Summary            string        `json:"summary,omitempty"`
+	Messages           []string      `json:"messages,omitempty"`
+	MessagesOmitted    int           `json:"messagesOmitted,omitempty"`
+	Report             string        `json:"report,omitempty"`
 	Decision           string        `json:"decision,omitempty"`
 	SuccessfulCommands int           `json:"successfulCommands"`
 	Steps              []SessionStep `json:"steps,omitempty"`
@@ -43,7 +47,9 @@ type SessionRuntime struct {
 	CredentialFiles ToolFiles       `json:"credentialFiles"`
 	Proxy           string          `json:"proxy,omitempty"`
 	// Docker is a trusted installation-time command and defaults to docker.
-	Docker string `json:"-"`
+	Docker         string             `json:"-"`
+	SessionTimeout string             `json:"sessionTimeout,omitempty"`
+	OnSession      func(string) error `json:"-"`
 }
 
 type ToolFiles struct {
@@ -67,7 +73,15 @@ func (runtime SessionRuntime) Run(ctx context.Context, req SessionRequest, reado
 	if os.Getuid() == 0 {
 		return SessionResult{}, errors.New("Codex ConnectorOps requires a non-root host user")
 	}
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
+	budget := 15 * time.Minute
+	if runtime.SessionTimeout != "" {
+		d, err := time.ParseDuration(runtime.SessionTimeout)
+		if err != nil || d <= 0 {
+			return SessionResult{}, errors.New("invalid Codex session timeout")
+		}
+		budget = d
+	}
+	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 
 	root, err := os.MkdirTemp("", "codex-session-")
@@ -150,7 +164,9 @@ func (runtime SessionRuntime) Run(ctx context.Context, req SessionRequest, reado
 		args = append(args, "--model", req.Model)
 	}
 	args = append(args, "-")
-	cmd := exec.CommandContext(ctx, docker, args...)
+	childCtx, stopChild := context.WithCancel(ctx)
+	defer stopChild()
+	cmd := exec.CommandContext(childCtx, docker, args...)
 	cmd.Stdin = strings.NewReader(req.Prompt)
 	cmd.Stderr = io.Discard
 	out, err := cmd.StdoutPipe()
@@ -166,8 +182,12 @@ func (runtime SessionRuntime) Run(ctx context.Context, req SessionRequest, reado
 		cmd := exec.CommandContext(cleanup, docker, "rm", "-f", name)
 		_ = cmd.Run()
 	}()
-	result, readErr := readSession(out)
+	result, readErr := readSession(out, req.IncludeMessages, runtime.OnSession)
+	// Stop a child still writing after a rejected frame or a broken notice channel.
 	if readErr != nil {
+		stopChild()
+		result.Decision = ""
+		result.Report = ""
 		if failure := proxyFailure(proxy); failure != "" {
 			readErr = fmt.Errorf("%w (%s)", readErr, failure)
 		}
@@ -175,6 +195,8 @@ func (runtime SessionRuntime) Run(ctx context.Context, req SessionRequest, reado
 	if err := cmd.Wait(); err != nil {
 		if result.SessionID != "" {
 			result.Status = "failed"
+			result.Decision = ""
+			result.Report = ""
 			if readErr != nil {
 				result.Summary = readErr.Error()
 			} else {
@@ -220,7 +242,12 @@ func restoreToolFiles(home string, files ToolFiles) error {
 	return nil
 }
 
-func readSession(out io.Reader) (SessionResult, error) {
+var threadID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
+
+// Leave room for JSON escaping, a report and the execution timeline in the 1 MiB response.
+const maxMessages, maxMessageRunes = 8, 16000
+
+func readSession(out io.Reader, includeMessages bool, onSession func(string) error) (SessionResult, error) {
 	scan := bufio.NewScanner(out)
 	scan.Buffer(make([]byte, 64<<10), 2<<20)
 	var result SessionResult
@@ -245,7 +272,15 @@ func readSession(out io.Reader) (SessionResult, error) {
 		}
 		switch event.Type {
 		case "thread.started":
-			result.SessionID = event.ThreadID
+			if !threadID.MatchString(event.ThreadID) || (result.SessionID != "" && event.ThreadID != result.SessionID) {
+				return result, errors.New("invalid Codex session identifier")
+			}
+			if result.SessionID == "" {
+				result.SessionID = event.ThreadID
+				if onSession != nil && onSession(result.SessionID) != nil {
+					return result, errors.New("Codex session notice failed")
+				}
+			}
 		case "turn.completed":
 			result.Status = "completed"
 		case "item.completed":
@@ -258,9 +293,20 @@ func readSession(out io.Reader) (SessionResult, error) {
 					result.StepsOmitted++
 				}
 			}
-			if event.Item.Type == "agent_message" {
+			if event.Item.Type == "agent_message" && strings.TrimSpace(event.Item.Text) != "" {
 				summary := []rune(event.Item.Text)
 				result.Summary = string(summary[:min(1024, len(summary))])
+				result.Decision = ""
+				if includeMessages {
+					if len(result.Messages) == maxMessages {
+						result.Messages = result.Messages[1:]
+						result.MessagesOmitted++
+					}
+					if len(summary) > maxMessageRunes {
+						result.MessagesOmitted++
+					}
+					result.Messages = append(result.Messages, string(summary[:min(maxMessageRunes, len(summary))]))
+				}
 				if match := decisionMarker.FindStringSubmatch(event.Item.Text); len(match) == 2 {
 					result.Decision = match[1]
 				}
@@ -271,18 +317,24 @@ func readSession(out io.Reader) (SessionResult, error) {
 			if event.Item.Type == "command_execution" && event.Item.ExitCode != nil && *event.Item.ExitCode == 0 {
 				result.SuccessfulCommands++
 			}
-		case "error", "turn.failed":
+		case "turn.failed":
+			result.Status = "failed"
+			failure = classifySessionFailure(event.Message+" "+event.Error.Message, failure)
+		case "error":
 			failure = classifySessionFailure(event.Message+" "+event.Error.Message, failure)
 		}
 	}
 	if err := scan.Err(); err != nil {
-		return SessionResult{}, err
+		return result, errors.New("invalid Codex session stream")
 	}
 	if result.SessionID == "" || result.Status != "completed" {
 		if failure != "" {
 			return result, errors.New(failure)
 		}
 		return result, errors.New("Codex did not return a completed session")
+	}
+	if len(result.Messages) > 0 {
+		result.Report = result.Messages[len(result.Messages)-1]
 	}
 	return result, nil
 }

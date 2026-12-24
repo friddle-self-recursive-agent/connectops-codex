@@ -15,9 +15,10 @@ import (
 )
 
 type opsEnvelope struct {
-	Op      string          `json:"op"`
-	Payload json.RawMessage `json:"payload"`
-	Runtime json.RawMessage `json:"runtime,omitempty"`
+	SessionEvents bool            `json:"sessionEvents,omitempty"`
+	Op            string          `json:"op"`
+	Payload       json.RawMessage `json:"payload"`
+	Runtime       json.RawMessage `json:"runtime,omitempty"`
 }
 
 type opsResult struct {
@@ -26,7 +27,7 @@ type opsResult struct {
 	Error  string `json:"error,omitempty"`
 }
 
-func invoke(ctx context.Context, op string, input io.Reader) (any, error) {
+func invoke(ctx context.Context, op string, input io.Reader, notices io.Writer) (any, error) {
 	const maxInput = 1 << 20
 	raw, err := io.ReadAll(io.LimitReader(input, maxInput+1))
 	var envelope opsEnvelope
@@ -46,6 +47,13 @@ func invoke(ctx context.Context, op string, input io.Reader) (any, error) {
 		var runtime codex.SessionRuntime
 		if json.Unmarshal(envelope.Runtime, &runtime) != nil {
 			return nil, errors.New("Codex session requires ConnectorOps runtime configuration")
+		}
+		if envelope.SessionEvents {
+			runtime.OnSession = func(id string) error {
+				// The receipt remains a single JSON object for callers that did not opt in.
+				_, err := fmt.Fprintf(notices, "\x1e{\"sessionId\":%q}\n", id)
+				return err
+			}
 		}
 		return runtime.Run(ctx, req, op == "codex-prompt")
 	default:
@@ -88,7 +96,7 @@ func main() {
 	if len(os.Args) == 4 && os.Args[2] == "--payload-file" && os.Args[3] == "-" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		result, err := invoke(ctx, os.Args[1], os.Stdin)
+		result, err := invoke(ctx, os.Args[1], os.Stdin, os.Stdout)
 		response := opsResult{OK: err == nil, Result: result}
 		if err != nil {
 			response.Error = err.Error()
