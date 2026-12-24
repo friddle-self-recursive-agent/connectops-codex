@@ -12,6 +12,7 @@ import (
 	"syscall"
 
 	"github.com/friddle-self-recursive-agent/connectops-codex/codex"
+	"github.com/friddle-self-recursive-agent/connectops-codex/schemelib"
 )
 
 type opsEnvelope struct {
@@ -44,10 +45,12 @@ func invoke(ctx context.Context, op string, input io.Reader, notices io.Writer) 
 		if err := json.Unmarshal(envelope.Payload, &req); err != nil {
 			return nil, errors.New("invalid Codex session input")
 		}
-		var runtime codex.SessionRuntime
-		if json.Unmarshal(envelope.Runtime, &runtime) != nil {
+		var wire schemelib.SessionConfig
+		if json.Unmarshal(envelope.Runtime, &wire) != nil {
 			return nil, errors.New("Codex session requires ConnectorOps runtime configuration")
 		}
+		// Docker and callbacks are injected locally, never accepted from the envelope.
+		runtime := codex.SessionRuntime{Image: wire.Image, Auth: wire.Auth, CredentialFiles: wire.CredentialFiles, Proxy: wire.Proxy, SessionTimeout: wire.SessionTimeout}
 		if envelope.SessionEvents {
 			runtime.OnSession = func(id string) error {
 				// The receipt remains a single JSON object for callers that did not opt in.

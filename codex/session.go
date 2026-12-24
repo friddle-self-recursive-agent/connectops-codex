@@ -14,6 +14,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/friddle-self-recursive-agent/connectops-codex/schemelib"
 )
 
 // SessionRequest contains task input. Deployment configuration supplies the image and authentication.
@@ -52,10 +54,7 @@ type SessionRuntime struct {
 	OnSession      func(string) error `json:"-"`
 }
 
-type ToolFiles struct {
-	Kubeconfig     string `json:"kubeconfig,omitempty"`
-	GitCredentials string `json:"gitCredentials,omitempty"`
-}
+type ToolFiles = schemelib.ToolFiles
 
 var decisionMarker = regexp.MustCompile(`(?m)^\[decision:([A-Za-z0-9_-]+)\]\s*$`)
 

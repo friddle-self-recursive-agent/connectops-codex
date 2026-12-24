@@ -1,0 +1,12 @@
+# Wire keys used by connectops-codex. Keep runtime values and credentials out of this file.
+package: schemelib
+types:
+  ToolFiles:
+    - {name: Kubeconfig, key: kubeconfig, type: "string", omitEmpty: true}
+    - {name: GitCredentials, key: gitCredentials, type: "string", omitEmpty: true}
+  SessionConfig:
+    - {name: Image, key: image, type: "string"}
+    - {name: Auth, key: auth, type: "json.RawMessage"}
+    - {name: CredentialFiles, key: credentialFiles, type: "ToolFiles"}
+    - {name: Proxy, key: proxy, type: "string", omitEmpty: true}
+    - {name: SessionTimeout, key: sessionTimeout, type: "string", omitEmpty: true}
