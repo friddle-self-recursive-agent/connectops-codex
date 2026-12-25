@@ -1,7 +1,6 @@
 package codex
 
 import (
-	"encoding/json"
 	"errors"
 	"io"
 	"log"
@@ -34,22 +33,14 @@ func proxyFailure(proxy *sessionProxy) string {
 	return ""
 }
 
-// startSessionProxy routes only this Codex session's requests to the matching OpenAI origin.
+// startSessionProxy routes only this Codex session's requests to its one model origin.
 // The forward proxy can be selected by a Provider without configuring process environment.
-func startSessionProxy(socket, endpoint string, auth json.RawMessage) (*sessionProxy, error) {
+func startSessionProxy(socket, endpoint string, origin modelOrigin) (*sessionProxy, error) {
 	proxy, err := url.Parse(endpoint)
 	if err != nil || proxy.Hostname() == "" || proxy.User != nil || proxy.RawQuery != "" ||
 		proxy.Fragment != "" || (proxy.Path != "" && proxy.Path != "/") ||
 		(proxy.Scheme != "http" && proxy.Scheme != "https") {
 		return nil, errors.New("Codex Provider proxy endpoint is invalid")
-	}
-	var mode authFileShape
-	_ = json.Unmarshal(auth, &mode)
-	target := url.URL{Scheme: "https", Host: "api.openai.com"}
-	baseKey, basePath := "openai_base_url", "/v1"
-	if mode.Tokens != nil {
-		target.Host = "chatgpt.com"
-		baseKey, basePath = "chatgpt_base_url", "/backend-api"
 	}
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
@@ -73,13 +64,7 @@ func startSessionProxy(socket, endpoint string, auth json.RawMessage) (*sessionP
 			session.status.Store(http.StatusBadGateway)
 			http.Error(w, "Codex model proxy upstream error", http.StatusBadGateway)
 		},
-		Rewrite: func(req *httputil.ProxyRequest) {
-			req.SetURL(&target)
-			if !strings.HasPrefix(req.Out.URL.Path, basePath+"/") {
-				req.Out.URL.Path = basePath + req.Out.URL.Path
-				req.Out.URL.RawPath = ""
-			}
-		},
+		Rewrite: origin.forward,
 	}
 	server := &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: upstream}
 	go func() { _ = server.Serve(listener) }()
@@ -87,7 +72,18 @@ func startSessionProxy(socket, endpoint string, auth json.RawMessage) (*sessionP
 		_ = server.Close()
 		transport.CloseIdleConnections()
 	}
-	base := "https://127.0.0.1:24680" + basePath
-	session.settings = baseKey + " = " + strconv.Quote(base) + "\n"
+	if origin.setting != "" {
+		session.settings = origin.setting + " = " + strconv.Quote(proxyListen+origin.base) + "\n"
+	}
 	return session, nil
+}
+
+// forward sends a loopback request to the origin, restoring the path prefix the
+// CLI dropped when it was given a base URL.
+func (o modelOrigin) forward(req *httputil.ProxyRequest) {
+	req.SetURL(o.target)
+	if !strings.HasPrefix(req.Out.URL.Path, o.base+"/") {
+		req.Out.URL.Path = o.base + req.Out.URL.Path
+		req.Out.URL.RawPath = ""
+	}
 }

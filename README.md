@@ -93,6 +93,16 @@ go build ./cmd/codex-ops ./cmd/codex-auth-watch
 
 授权文件与 token 一律引用式取值（env / secretstore），声明面零明文；watcher 回存 value 只在内存/请求体中出现，单测在 hash 层断言、不回显。
 
+### API Key 账号
+
+Provider 也可以是一个 API Key 账号：`runtime.auth` 传 `{"apiKey": "...", "baseUrl": "https://<模型服务>/v1"}`（与 bearer Provider 的运行时信封同形），而不是登录文件。此时连接器：
+
+- 不写 `auth.json`，只为本次会话写一条 `model_providers` 配置（`wire_api = "responses"`、`requires_openai_auth = false`、`env_key` 指向子进程环境变量），密钥经 `docker run --env <变量名>` 由 CLI 自身环境透传，不进参数列表，也不落任何文件；
+- 只把模型请求发往声明的 `baseUrl`。声明了代理出口（`runtime.proxy`）时会话代理照旧经 Unix socket 接入，但上游是声明的模型源而不是 OpenAI 登录来源；未声明代理时容器直接连 `baseUrl`；
+- `baseUrl` 只接受不含用户信息、查询串和片段的 HTTPS 地址，密钥不得含换行，否则会话拒绝启动。
+
+一个连接器同一时间只用一种授权方式，由宿主的 `agentAuthScheme` 与 Provider 的 `auth.scheme` 共同决定。
+
 ## 已知限制
 
 - gotty 自动拉取仅支持 linux amd64；其他平台需手动安装。

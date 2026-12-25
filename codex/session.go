@@ -44,7 +44,9 @@ type SessionStep struct {
 }
 
 type SessionRuntime struct {
-	Image           string          `json:"image"`
+	Image string `json:"image"`
+	// Auth is either a login file (see AuthStatus) or an API key account
+	// {"apiKey": "...", "baseUrl": "https://..."}.
 	Auth            json.RawMessage `json:"auth"`
 	CredentialFiles ToolFiles       `json:"credentialFiles"`
 	Proxy           string          `json:"proxy,omitempty"`
@@ -61,7 +63,7 @@ var decisionMarker = regexp.MustCompile(`(?m)^\[decision:([A-Za-z0-9_-]+)\]\s*$`
 //go:embed session_entry.mjs
 var sessionEntry []byte
 
-// Run uses a fresh container root filesystem for this session and restores auth.json inside it.
+// Run uses a fresh container root filesystem for this session and restores the account's authorization inside it.
 func (runtime SessionRuntime) Run(ctx context.Context, req SessionRequest, readonly bool) (SessionResult, error) {
 	if runtime.Image == "" || strings.ContainsAny(runtime.Image, " \t\n") || strings.HasPrefix(runtime.Image, "-") {
 		return SessionResult{}, errors.New("Codex chroot image is not configured")
@@ -96,15 +98,24 @@ func (runtime SessionRuntime) Run(ctx context.Context, req SessionRequest, reado
 			return SessionResult{}, err
 		}
 	}
-	if len(runtime.Auth) > 256<<10 || !json.Valid(runtime.Auth) {
-		return SessionResult{}, errors.New("Codex Provider auth secret is missing or malformed")
-	}
-	authPath := filepath.Join(authDir, "auth.json")
-	if err := os.WriteFile(authPath, runtime.Auth, 0o600); err != nil {
-		return SessionResult{}, err
-	}
-	if AuthStatus(authPath) != "present" {
-		return SessionResult{}, errors.New("Codex Provider auth secret has an unsupported file shape")
+	account, apiKey := apiAccountOf(runtime.Auth)
+	var origin modelOrigin
+	if apiKey {
+		if origin, err = account.origin(); err != nil {
+			return SessionResult{}, err
+		}
+	} else {
+		if len(runtime.Auth) > 256<<10 || !json.Valid(runtime.Auth) {
+			return SessionResult{}, errors.New(errLoginFile)
+		}
+		authPath := filepath.Join(authDir, "auth.json")
+		if err := os.WriteFile(authPath, runtime.Auth, 0o600); err != nil {
+			return SessionResult{}, err
+		}
+		if AuthStatus(authPath) != "present" {
+			return SessionResult{}, errors.New(errFileShape)
+		}
+		origin = loginOrigin(runtime.Auth)
 	}
 	if err := restoreToolFiles(home, runtime.CredentialFiles); err != nil {
 		return SessionResult{}, err
@@ -120,7 +131,7 @@ func (runtime SessionRuntime) Run(ctx context.Context, req SessionRequest, reado
 	var proxy *sessionProxy
 	var proxyMounts []string
 	if runtime.Proxy != "" {
-		proxy, err = startSessionProxy(filepath.Join(authDir, "model.sock"), runtime.Proxy, runtime.Auth)
+		proxy, err = startSessionProxy(filepath.Join(authDir, "model.sock"), runtime.Proxy, origin)
 		if err != nil {
 			return SessionResult{}, err
 		}
@@ -139,6 +150,13 @@ func (runtime SessionRuntime) Run(ctx context.Context, req SessionRequest, reado
 		}
 		entrypoint, entryArgs = "node", []string{"/home/node/.codex/session-entry.mjs"}
 	}
+	if apiKey {
+		entry, err := account.settings(runtime.Proxy != "")
+		if err != nil {
+			return SessionResult{}, err
+		}
+		settings += entry
+	}
 	if err := os.WriteFile(filepath.Join(authDir, "config.toml"), []byte(settings), 0o600); err != nil {
 		return SessionResult{}, err
 	}
@@ -153,6 +171,11 @@ func (runtime SessionRuntime) Run(ctx context.Context, req SessionRequest, reado
 		"--mount", workspaceMount,
 		"--workdir", "/workspace"}
 	args = append(args, proxyMounts...)
+	if apiKey {
+		// Named without a value: the CLI passes its own environment through, so the
+		// key stays out of the argument list and of every file.
+		args = append(args, "--env", apiKeyVariable)
+	}
 	args = append(args, "--entrypoint", entrypoint, runtime.Image)
 	args = append(args, entryArgs...)
 	args = append(args, "-a", "never", "exec", "--json", "--skip-git-repo-check")
@@ -166,6 +189,9 @@ func (runtime SessionRuntime) Run(ctx context.Context, req SessionRequest, reado
 	childCtx, stopChild := context.WithCancel(ctx)
 	defer stopChild()
 	cmd := exec.CommandContext(childCtx, docker, args...)
+	if apiKey {
+		cmd.Env = append(os.Environ(), apiKeyVariable+"="+account.APIKey)
+	}
 	cmd.Stdin = strings.NewReader(req.Prompt)
 	cmd.Stderr = io.Discard
 	out, err := cmd.StdoutPipe()
